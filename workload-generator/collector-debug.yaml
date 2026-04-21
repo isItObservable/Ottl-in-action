@@ -1,0 +1,29 @@
+# =============================================================================
+# Debug Collector — prints all received telemetry to stdout
+# =============================================================================
+# Use this to verify the workload generator is producing the expected data.
+# Swap this config with any collector-configs/*.yaml to test OTTL transforms.
+# =============================================================================
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+exporters:
+  debug:
+    verbosity: detailed
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      exporters: [debug]

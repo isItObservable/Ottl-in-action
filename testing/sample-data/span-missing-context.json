@@ -1,0 +1,65 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "k8s.deployment.name", "value": { "stringValue": "frontend" } },
+          { "key": "k8s.namespace.name", "value": { "stringValue": "production" } },
+          { "key": "k8s.pod.name", "value": { "stringValue": "frontend-abc123" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "io.opentelemetry.contrib.express"
+          },
+          "spans": [
+            {
+              "traceId": "0af7651916cd43dd8448eb211c80319c",
+              "spanId": "b7ad6b7169203331",
+              "name": "GET /api/products",
+              "kind": 2,
+              "startTimeUnixNano": "1700000000000000000",
+              "endTimeUnixNano": "1700000000150000000",
+              "attributes": [
+                { "key": "http.request.method", "value": { "stringValue": "get" } },
+                { "key": "http.response.status_code", "value": { "intValue": "200" } },
+                { "key": "url.path", "value": { "stringValue": "/api/products" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "0af7651916cd43dd8448eb211c80319c",
+              "spanId": "c8be7b8270314442",
+              "parentSpanId": "b7ad6b7169203331",
+              "name": "SELECT products",
+              "kind": 3,
+              "startTimeUnixNano": "1700000000010000000",
+              "endTimeUnixNano": "1700000006500000000",
+              "attributes": [
+                { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                { "key": "db.statement", "value": { "stringValue": "SELECT * FROM products WHERE category = 'electronics' AND price > '100'" } },
+                { "key": "db.name", "value": { "stringValue": "shop_db" } }
+              ],
+              "status": { "code": 1 }
+            },
+            {
+              "traceId": "1bf8762027de54ee9559fc322d91420d",
+              "spanId": "d9cf8c9381425553",
+              "name": "health",
+              "kind": 2,
+              "startTimeUnixNano": "1700000010000000000",
+              "endTimeUnixNano": "1700000010005000000",
+              "attributes": [
+                { "key": "http.request.method", "value": { "stringValue": "get" } },
+                { "key": "http.response.status_code", "value": { "intValue": "200" } },
+                { "key": "http.user_agent", "value": { "stringValue": "kube-probe/1.28" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

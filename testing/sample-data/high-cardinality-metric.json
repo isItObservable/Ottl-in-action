@@ -1,0 +1,65 @@
+{
+  "resourceMetrics": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "api-gateway" } },
+          { "key": "deployment.environment", "value": { "stringValue": "production" } }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "scope": {
+            "name": "io.opentelemetry.contrib.http"
+          },
+          "metrics": [
+            {
+              "name": "http.server.request.duration",
+              "unit": "s",
+              "histogram": {
+                "dataPoints": [
+                  {
+                    "startTimeUnixNano": "1700000000000000000",
+                    "timeUnixNano": "1700000060000000000",
+                    "count": "150",
+                    "sum": 12.5,
+                    "bucketCounts": ["10", "50", "60", "20", "8", "2"],
+                    "explicitBounds": [0.005, 0.01, 0.025, 0.05, 0.075, 0.1],
+                    "attributes": [
+                      { "key": "http.request.method", "value": { "stringValue": "GET" } },
+                      { "key": "http.response.status_code", "value": { "intValue": "200" } },
+                      { "key": "url.path", "value": { "stringValue": "/api/users/12345" } },
+                      { "key": "url.full", "value": { "stringValue": "https://api.example.com/api/users/12345?include=profile" } },
+                      { "key": "net.peer.ip", "value": { "stringValue": "10.244.1.57" } },
+                      { "key": "net.peer.port", "value": { "intValue": "54321" } },
+                      { "key": "container.id", "value": { "stringValue": "abc123def456789" } },
+                      { "key": "http.request.header.x-request-id", "value": { "stringValue": "req-uuid-123" } },
+                      { "key": "server.address", "value": { "stringValue": "api-gateway-pod-abc" } }
+                    ]
+                  },
+                  {
+                    "startTimeUnixNano": "1700000000000000000",
+                    "timeUnixNano": "1700000060000000000",
+                    "count": "30",
+                    "sum": 8.2,
+                    "bucketCounts": ["2", "5", "8", "10", "3", "2"],
+                    "explicitBounds": [0.005, 0.01, 0.025, 0.05, 0.075, 0.1],
+                    "attributes": [
+                      { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                      { "key": "http.response.status_code", "value": { "intValue": "404" } },
+                      { "key": "url.path", "value": { "stringValue": "/api/orders/e3b0c442-98fc-1c14-b39f-4c2c5d8a9e2b" } },
+                      { "key": "url.full", "value": { "stringValue": "https://api.example.com/api/orders/e3b0c442-98fc-1c14-b39f-4c2c5d8a9e2b" } },
+                      { "key": "net.peer.ip", "value": { "stringValue": "10.244.2.103" } },
+                      { "key": "net.peer.port", "value": { "intValue": "61234" } },
+                      { "key": "container.id", "value": { "stringValue": "xyz789ghi012345" } }
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

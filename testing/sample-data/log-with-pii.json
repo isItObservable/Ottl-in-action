@@ -1,0 +1,48 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "checkout-service" } },
+          { "key": "k8s.namespace.name", "value": { "stringValue": "production" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": {
+            "name": "checkout.payment"
+          },
+          "logRecords": [
+            {
+              "timeUnixNano": "1700000000000000000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "Payment processed for john.doe@example.com with card 4111-1111-1111-1111. Transaction ID: txn-987654. Phone: +1-555-123-4567"
+              },
+              "attributes": [
+                { "key": "user.id", "value": { "stringValue": "usr-12345-abc" } },
+                { "key": "http.authorization", "value": { "stringValue": "Bearer eyJhbGciOiJIUzI1NiJ9.secret" } },
+                { "key": "session.cookie", "value": { "stringValue": "sess_abc123def456" } },
+                { "key": "payment.amount", "value": { "doubleValue": 99.99 } },
+                { "key": "api_key", "value": { "stringValue": "sk-live-abc123" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1700000001000000000",
+              "severityNumber": 9,
+              "severityText": "INFO",
+              "body": {
+                "stringValue": "Order confirmation sent to jane.smith@company.co.uk for order #ORD-2024-001"
+              },
+              "attributes": [
+                { "key": "user.id", "value": { "stringValue": "usr-67890-xyz" } },
+                { "key": "order.id", "value": { "stringValue": "ORD-2024-001" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "resourceLogs": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "order-service" } },
+          { "key": "k8s.namespace.name", "value": { "stringValue": "production" } }
+        ]
+      },
+      "scopeLogs": [
+        {
+          "scope": {
+            "name": "order-service",
+            "version": "1.0.0"
+          },
+          "logRecords": [
+            {
+              "timeUnixNano": "1712678400000000000",
+              "body": {
+                "stringValue": "{\"level\":\"ERROR\",\"message\":\"Connection refused to db-primary\",\"host\":\"db-primary\",\"duration_ms\":3400,\"user\":\"john.doe@acme.com\",\"request_id\":\"req-abc-123\"}"
+              },
+              "attributes": [
+                { "key": "log.source", "value": { "stringValue": "stdout" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1712678401000000000",
+              "body": {
+                "stringValue": "{\"level\":\"INFO\",\"message\":\"Order processed successfully\",\"host\":\"api-gateway\",\"duration_ms\":245,\"user\":\"jane.smith@example.org\",\"order_id\":\"ORD-78901\"}"
+              },
+              "attributes": [
+                { "key": "log.source", "value": { "stringValue": "stdout" } }
+              ]
+            },
+            {
+              "timeUnixNano": "1712678402000000000",
+              "body": {
+                "stringValue": "level=WARN msg=high_memory_usage host=worker-3 memory_pct=92 pid=4521"
+              },
+              "attributes": [
+                { "key": "log.source", "value": { "stringValue": "stderr" } }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

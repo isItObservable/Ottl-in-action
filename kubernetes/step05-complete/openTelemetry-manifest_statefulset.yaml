@@ -1,0 +1,408 @@
+apiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: otel
+  labels:
+    app: opentelemetry
+    app.kubernetes.io/component: oteld-statefulset
+spec:
+  mode: statefulset
+  replicas: 1
+  serviceAccount: otelcontribcol
+  image: otel/opentelemetry-collector-contrib:0.120.0
+  observability:
+    metrics:
+      enableMetrics: true
+
+  env:
+    - name: MY_POD_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.podIP
+    - name: K8S_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: DT_ENDPOINT
+      valueFrom:
+        secretKeyRef:
+          name: dynatrace
+          key: dynatrace_oltp_url
+    - name: DT_API_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: dynatrace
+          key: dt_api_token
+
+    - name: OTEL_SERVICE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.labels['app.kubernetes.io/component']
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: service.name=$(OTEL_SERVICE_NAME)
+  config:
+    receivers:
+      prometheus:
+        config:
+          scrape_configs:
+            - job_name: opentelemetry-collector
+              scrape_interval: 5s
+              static_configs:
+                - targets:
+                    - ${MY_POD_IP}:8888
+
+            - job_name: kubernetes-pods
+              kubernetes_sd_configs:
+                - role: pod
+              relabel_configs:
+                - action: keep
+                  regex: true
+                  source_labels:
+                    - __meta_kubernetes_pod_annotation_prometheus_io_scrape
+                - action: replace
+                  regex: (https?)
+                  source_labels:
+                    - __meta_kubernetes_pod_annotation_prometheus_io_scheme
+                  target_label: __scheme__
+                - action: replace
+                  regex: (.+)
+                  source_labels:
+                    - __meta_kubernetes_pod_annotation_prometheus_io_path
+                  target_label: __metrics_path__
+                - action: replace
+                  regex: ([^:]+)(?::\d+)?;(\d+)
+                  replacement: $1:$2
+                  source_labels:
+                    - __address__
+                    - __meta_kubernetes_pod_annotation_prometheus_io_port
+                  target_label: __address__
+                - action: labelmap
+                  regex: __meta_kubernetes_pod_label_(.+)
+                - action: replace
+                  source_labels:
+                    - __meta_kubernetes_namespace
+                  target_label: kubernetes_namespace
+                - action: replace
+                  source_labels:
+                    - __meta_kubernetes_pod_name
+                  target_label: kubernetes_pod_name
+                - action: drop
+                  regex: Pending|Succeeded|Failed
+                  source_labels:
+                    - __meta_kubernetes_pod_phase
+
+      otlp:
+        protocols:
+          grpc: {}
+          http: {}
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 70
+        spike_limit_percentage: 30
+
+      batch:
+        send_batch_max_size: 1000
+        timeout: 30s
+        send_batch_size: 800
+
+      k8sattributes/k8s:
+        extract:
+          metadata:
+            - k8s.cluster.uid
+        pod_association:
+          - sources:
+              - from: resource_attribute
+                name: k8s.namespace.name
+
+      k8sattributes:
+        extract:
+          metadata:
+            - k8s.pod.name
+            - k8s.pod.uid
+            - k8s.deployment.name
+            - k8s.statefulset.name
+            - k8s.daemonset.name
+            - k8s.cronjob.name
+            - k8s.namespace.name
+            - k8s.node.name
+            - k8s.cluster.uid
+        pod_association:
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.name
+              - from: resource_attribute
+                name: k8s.namespace.name
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.ip
+          - sources:
+              - from: resource_attribute
+                name: k8s.pod.uid
+          - sources:
+              - from: connection
+
+      resource:
+        attributes:
+          - key: k8s.cluster.name
+            value: CLUSTER_NAME_TO_REPLACE
+            action: insert
+
+      cumulativetodelta: {}
+
+      filter/summary:
+        error_mode: ignore
+        metrics:
+          metric:
+            - 'type == METRIC_DATA_TYPE_SUMMARY'
+
+      # =================================================================
+      # OTTL USE CASE 1 — Enrich: Workload mapping + environment + normalize
+      # =================================================================
+      transform/enrich:
+        error_mode: ignore
+        trace_statements:
+          - context: resource
+            statements:
+              # Derive service.name from K8s workload if missing
+              - set(resource.attributes["service.name"], resource.attributes["k8s.deployment.name"])
+                  where resource.attributes["service.name"] == nil and IsString(resource.attributes["k8s.deployment.name"])
+
+              # Set environment from namespace
+              - set(resource.attributes["deployment.environment"], "production")
+                  where IsMatch(resource.attributes["k8s.namespace.name"], "prod.*")
+              - set(resource.attributes["deployment.environment"], "staging")
+                  where resource.attributes["k8s.namespace.name"] == "staging"
+              - set(resource.attributes["deployment.environment"], "development")
+                  where IsMatch(resource.attributes["k8s.namespace.name"], "dev.*")
+
+              # Dynatrace workload mapping
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "deployment") where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.deployment.name"]) where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "statefulset") where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.statefulset.name"]) where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "daemonset") where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.daemonset.name"]) where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.cluster.id"], resource.attributes["k8s.cluster.uid"]) where IsString(resource.attributes["k8s.cluster.uid"])
+
+          - context: span
+            statements:
+              # Normalize HTTP method to uppercase
+              - set(span.attributes["http.request.method"],
+                    ConvertCase(span.attributes["http.request.method"], "upper"))
+                  where span.attributes["http.request.method"] != nil
+
+        log_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["service.name"], resource.attributes["k8s.deployment.name"])
+                  where resource.attributes["service.name"] == nil and IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "deployment") where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.deployment.name"]) where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "statefulset") where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.statefulset.name"]) where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "daemonset") where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.daemonset.name"]) where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.cluster.id"], resource.attributes["k8s.cluster.uid"]) where IsString(resource.attributes["k8s.cluster.uid"])
+
+        metric_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "deployment") where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.deployment.name"]) where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "statefulset") where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.statefulset.name"]) where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "daemonset") where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.daemonset.name"]) where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.cluster.id"], resource.attributes["k8s.cluster.uid"]) where IsString(resource.attributes["k8s.cluster.uid"])
+
+      # =================================================================
+      # OTTL USE CASE 2 — PII Redaction on traces
+      # =================================================================
+      transform/pii:
+        error_mode: ignore
+        trace_statements:
+          - context: span
+            statements:
+              # Redact SQL query values (keep structure, hide data)
+              - replace_pattern(span.attributes["db.statement"],
+                  "'[^']*'", "'***'")
+                  where span.attributes["db.system"] != nil
+
+              # Redact URL query parameters with sensitive keys
+              - replace_pattern(span.attributes["url.full"],
+                  "(\\?|&)(password|token|secret|key|auth|api_key)=[^&]*",
+                  "$1$2=[REDACTED]")
+                  where span.attributes["url.full"] != nil
+
+              # Hash user IDs on spans
+              - set(span.attributes["enduser.id"], SHA256(span.attributes["enduser.id"]))
+                  where span.attributes["enduser.id"] != nil
+
+              # Remove sensitive span attributes
+              - delete_matching_keys(span.attributes, "(?i).*authorization.*")
+              - delete_matching_keys(span.attributes, "(?i).*cookie.*")
+              - delete_matching_keys(span.attributes, "(?i).*password.*")
+              - delete_matching_keys(span.attributes, "(?i).*token.*")
+              - delete_matching_keys(span.attributes, "(?i).*secret.*")
+
+        log_statements:
+          - context: log
+            statements:
+              # Email redaction
+              - replace_pattern(log.body, "\\b[\\w.-]+@[\\w.-]+\\.\\w+\\b", "[REDACTED_EMAIL]")
+                  where IsMatch(log.body, ".*@.*")
+              # Credit card redaction
+              - replace_pattern(log.body, "\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b", "[REDACTED_CC]")
+                  where IsMatch(log.body, ".*\\d{4}[- ]?\\d{4}.*")
+              # Hash user IDs
+              - set(log.attributes["user.id"], SHA256(log.attributes["user.id"]))
+                  where log.attributes["user.id"] != nil
+              # Remove sensitive attributes
+              - delete_matching_keys(log.attributes, "(?i).*authorization.*")
+              - delete_matching_keys(log.attributes, "(?i).*cookie.*")
+              - delete_matching_keys(log.attributes, "(?i).*password.*")
+              - delete_matching_keys(log.attributes, "(?i).*token.*")
+              - delete_matching_keys(log.attributes, "(?i).*secret.*")
+              - delete_matching_keys(log.attributes, "(?i).*api[_-]?key.*")
+
+      # =================================================================
+      # OTTL USE CASE 3 — Parse & Extract (Cache Trick)
+      # =================================================================
+      transform/parse:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              # Pattern A: JSON body — decode into cache, redact PII, parse
+              - set(log.cache["decoded_body"], String(log.body))
+              - replace_pattern(log.cache["decoded_body"],
+                  "\\b[\\w.-]+@[\\w.-]+\\.\\w+\\b", "[REDACTED]")
+                  where IsMatch(log.cache["decoded_body"], ".*@.*")
+              - merge_maps(log.attributes, ParseJSON(log.cache["decoded_body"]), "upsert")
+                  where IsMatch(log.cache["decoded_body"], "^\\s*\\{")
+
+              # Extract severity from parsed level field
+              - set(log.severity_text, log.attributes["level"])
+                  where log.attributes["level"] != nil
+              - set(log.severity_number, SEVERITY_NUMBER_ERROR)
+                  where IsMatch(log.attributes["level"], "(?i)error")
+              - set(log.severity_number, SEVERITY_NUMBER_WARN)
+                  where IsMatch(log.attributes["level"], "(?i)warn")
+              - set(log.severity_number, SEVERITY_NUMBER_INFO)
+                  where IsMatch(log.attributes["level"], "(?i)info")
+              - delete_key(log.attributes, "level")
+                  where log.attributes["level"] != nil
+
+              # Pattern B: Key=value body
+              - merge_maps(log.attributes, ParseKeyValue(log.body, "=", " "), "upsert")
+                  where IsMatch(log.body, "^[a-zA-Z_]+=")
+
+      # =================================================================
+      # OTTL USE CASE 4 — Filter Noise
+      # =================================================================
+      filter/noise:
+        error_mode: ignore
+        traces:
+          span:
+            # Drop successful health checks
+            - IsMatch(name, "(?i)health|readiness|liveness")
+                and status.code == STATUS_CODE_OK
+
+            # Drop K8s probe spans
+            - IsMatch(attributes["http.user_agent"], "(?i)kube-probe.*")
+                and status.code == STATUS_CODE_OK
+
+            # Drop internal gRPC health calls
+            - IsMatch(name, "grpc\\.health\\.v1\\.Health/Check")
+
+        logs:
+          log_record:
+            # Drop below-INFO in production
+            - severity_number < SEVERITY_NUMBER_INFO
+                and IsMatch(resource.attributes["deployment.environment"], "prod.*")
+
+            # Drop startup/shutdown noise
+            - IsMatch(body, "(?i)^(starting|started|stopping|stopped|initialized|ready|listening).*")
+
+        metrics:
+          metric:
+            # Drop internal Go runtime and collector self-metrics
+            - IsMatch(name, "process\\.runtime\\.go\\..*")
+            - IsMatch(name, "otelcol_.*")
+
+      # =================================================================
+      # OTTL USE CASE 4 — Tame Cardinality on metrics
+      # =================================================================
+      transform/cardinality:
+        error_mode: ignore
+        metric_statements:
+          - context: datapoint
+            statements:
+              # Remove known high-cardinality attributes
+              - delete_key(datapoint.attributes, "net.peer.ip")
+              - delete_key(datapoint.attributes, "net.peer.port")
+              - delete_key(datapoint.attributes, "container.id")
+              - delete_key(datapoint.attributes, "url.full")
+              - delete_key(datapoint.attributes, "http.request.header.x-request-id")
+              - delete_key(datapoint.attributes, "http.request.header.traceparent")
+
+              # Normalize URL paths: /api/users/12345 → /api/users/{id}
+              - replace_pattern(datapoint.attributes["url.path"],
+                  "/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                  "/{uuid}")
+              - replace_pattern(datapoint.attributes["url.path"], "/\\d+", "/{id}")
+
+              # Bucket status codes: 200 → "2xx"
+              - set(datapoint.attributes["http.response.status_class"],
+                    Concat([Substring(String(datapoint.attributes["http.response.status_code"]), 0, 1), "xx"], ""))
+                  where datapoint.attributes["http.response.status_code"] != nil
+              - delete_key(datapoint.attributes, "http.response.status_code")
+
+              # Safety net: cap total attributes per data point
+              - limit(datapoint.attributes, 15, [])
+
+    exporters:
+      otlphttp:
+        endpoint: ${DT_ENDPOINT}/api/v2/otlp
+        headers:
+          Authorization: "Api-Token ${DT_API_TOKEN}"
+      debug:
+        verbosity: detailed
+
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, resource, transform/enrich, transform/pii, filter/noise, batch]
+          exporters: [otlphttp]
+        metrics:
+          receivers: [otlp, prometheus]
+          processors: [memory_limiter, k8sattributes, resource, filter/summary, transform/enrich, transform/cardinality, cumulativetodelta, batch]
+          exporters: [otlphttp]
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, resource, transform/enrich, transform/pii, transform/parse, filter/noise, batch]
+          exporters: [otlphttp]
+
+      telemetry:
+        logs:
+          level: info
+        metrics:
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: ${MY_POD_IP}
+                    port: 8888
+                    without_units: true
+        traces:
+          processors:
+            - batch:
+                exporter:
+                  otlp:
+                    protocol: grpc
+                    endpoint: http://localhost:4317

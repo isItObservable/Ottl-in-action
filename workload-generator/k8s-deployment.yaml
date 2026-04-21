@@ -1,0 +1,75 @@
+# =============================================================================
+# OTTL Masterclass — Workload Generator K8s Deployment
+# =============================================================================
+# Generates telemetry with PII, noise, high-cardinality data for OTTL demos.
+#
+# Deploy AFTER the OTel Demo and Collector are running:
+#   kubectl apply -f workload-generator/k8s-deployment.yaml
+#
+# The generator sends OTLP to the Collector's ClusterIP service.
+# Adjust OTEL_EXPORTER_OTLP_ENDPOINT if your Collector service name differs.
+# =============================================================================
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ottl-workload-generator
+  namespace: otel-demo
+  labels:
+    app: ottl-workload-generator
+    app.kubernetes.io/part-of: ottl-masterclass
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ottl-workload-generator
+  template:
+    metadata:
+      labels:
+        app: ottl-workload-generator
+        app.kubernetes.io/part-of: ottl-masterclass
+    spec:
+      containers:
+        - name: generator
+          # -----------------------------------------------------------
+          # Option A: Build and push to your own registry
+          #   docker build -t <your-registry>/ottl-workload-generator:latest workload-generator/
+          #   docker push <your-registry>/ottl-workload-generator:latest
+          #
+          # Option B: Use the pre-built image (if published)
+          #   image: ghcr.io/isitobservable/ottl-workload-generator:latest
+          # -----------------------------------------------------------
+          image: hrexed/ottl-workload-generator:0.2
+          imagePullPolicy: IfNotPresent
+          env:
+            # Point to the Collector OTLP gRPC endpoint
+            # Default OTel Demo Helm chart creates a service named:
+            #   <release-name>-otelcol (for standalone collector)
+            #   or the gateway collector service
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.default.svc.cluster.local:4317"
+
+            - name: OTEL_SERVICE_NAME
+              value: "ottl-demo-workload"
+
+            # How fast to generate data
+            # 2000ms = ~2.5 logs/sec + ~1.5 traces/sec (moderate volume)
+            # Lower for higher volume during demos
+            - name: GENERATION_INTERVAL_MS
+              value: "2000"
+
+            - name: LOG_BATCH_SIZE
+              value: "5"
+
+            - name: TRACE_BATCH_SIZE
+              value: "3"
+
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+
+      # Restart on failure — the generator is stateless
+      restartPolicy: Always

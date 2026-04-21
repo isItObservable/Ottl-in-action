@@ -1,0 +1,334 @@
+xapiVersion: opentelemetry.io/v1beta1
+kind: OpenTelemetryCollector
+metadata:
+  name: oteld
+  labels:
+    app: opentelemetry
+    app.kubernetes.io/component: oteld-daemonset
+spec:
+  mode: daemonset
+  serviceAccount: otelcontribcol
+  image: otel/opentelemetry-collector-contrib:0.120.0
+  ports:
+    - name: prometheus
+      port: 9090
+      targetPort: 9090
+
+  env:
+
+    - name: K8S_NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
+    - name: DT_ENDPOINT
+      valueFrom:
+        secretKeyRef:
+          name: dynatrace
+          key: dynatrace_oltp_url
+    - name: DT_API_TOKEN
+      valueFrom:
+        secretKeyRef:
+          name: dynatrace
+          key: dt_api_token
+    - name: MY_POD_IP
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: status.podIP
+
+    - name: OTEL_SERVICE_NAME
+      valueFrom:
+        fieldRef:
+          apiVersion: v1
+          fieldPath: metadata.labels['app.kubernetes.io/component']
+    - name: OTEL_RESOURCE_ATTRIBUTES
+      value: service.name=$(OTEL_SERVICE_NAME)
+  volumeMounts:
+    - mountPath: /var/log
+      name: varlog
+      readOnly: true
+    - mountPath: /var/lib/docker/containers
+      name: varlibdockercontainers
+      readOnly: true
+
+  volumes:
+    - name: varlog
+      hostPath:
+        path: /var/log
+    - name: varlibdockercontainers
+      hostPath:
+        path: /var/lib/docker/containers
+  config:
+    receivers:
+      prometheus:
+        config:
+          scrape_configs:
+          - job_name: opentelemetry-collector
+            scrape_interval: 5s
+            static_configs:
+            - targets:
+              - ${MY_POD_IP}:8888
+      otlp:
+        protocols:
+          grpc: { }
+          http: { }
+
+      filelog:
+        start_at: end
+        include:
+          - /var/log/pods/*/*/*.log
+        include_file_path: true
+        include_file_name: false
+        operators:
+          # Find out which format is used by kubernetes
+          - type: router
+            id: get-format
+            routes:
+              - output: parser-docker
+                expr: 'body matches "^\\{"'
+              - output: parser-crio
+                expr: 'body matches "^[^ Z]+ "'
+              - output: parser-containerd
+                expr: 'body matches "^[^ Z]+Z"'
+          # Parse CRI-O format
+          - type: regex_parser
+            id: parser-crio
+            regex: '^(?P<time>[^ Z]+) (?P<stream>stdout|stderr) (?P<logtag>[^ ]*) ?(?P<log>.*)$'
+            output: extract_metadata_from_filepath
+            timestamp:
+              parse_from: attributes.time
+              layout_type: gotime
+              layout: '2006-01-02T15:04:05.999999999Z07:00'
+          # Parse CRI-Containerd format
+          - type: regex_parser
+            id: parser-containerd
+            regex: '^(?P<time>[^ ^Z]+Z) (?P<stream>stdout|stderr) (?P<logtag>[^ ]*) ?(?P<log>.*)$'
+            output: extract_metadata_from_filepath
+            timestamp:
+              parse_from: attributes.time
+              layout: '%Y-%m-%dT%H:%M:%S.%LZ'
+          # Parse Docker format
+          - type: json_parser
+            id: parser-docker
+            output: extract_metadata_from_filepath
+            timestamp:
+              parse_from: attributes.time
+              layout: '%Y-%m-%dT%H:%M:%S.%LZ'
+          - type: move
+            from: attributes.log
+            to: body
+          # Extract metadata from file path
+          - type: regex_parser
+            id: extract_metadata_from_filepath
+            regex: '^.*\/(?P<namespace>[^_]+)_(?P<pod_name>[^_]+)_(?P<uid>[a-f0-9\-]{36})\/(?P<container_name>[^\._]+)\/(?P<restart_count>\d+)\.log$'
+            parse_from: attributes["log.file.path"]
+            cache:
+              size: 128  # default maximum amount of Pods per Node is 110
+          # Rename attributes
+          - type: move
+            from: attributes.stream
+            to: attributes["log.iostream"]
+          - type: move
+            from: attributes.container_name
+            to: resource["k8s.container.name"]
+          - type: move
+            from: attributes.namespace
+            to: resource["k8s.namespace.name"]
+          - type: move
+            from: attributes.pod_name
+            to: resource["k8s.pod.name"]
+          - type: move
+            from: attributes.restart_count
+            to: resource["k8s.container.restart_count"]
+          - type: move
+            from: attributes.uid
+            to: resource["k8s.pod.uid"]
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_percentage: 70
+        spike_limit_percentage: 30
+
+      k8sattributes:
+        auth_type: "serviceAccount"
+        passthrough: false
+        extract:
+          metadata:
+            - k8s.pod.name
+            - k8s.pod.uid
+            - k8s.deployment.name
+            - k8s.statefulset.name
+            - k8s.daemonset.name
+            - k8s.cronjob.name
+            - k8s.namespace.name
+            - k8s.node.name
+            - k8s.cluster.uid
+        pod_association:
+          - sources:
+            - from: resource_attribute
+              name: k8s.pod.name
+            - from: resource_attribute
+              name: k8s.namespace.name
+
+      resource:
+        attributes:
+          - key: k8s.cluster.name
+            value: CLUSTER_NAME_TO_REPLACE
+            action: insert
+
+      batch:
+        send_batch_max_size: 1000
+        timeout: 30s
+        send_batch_size: 800
+
+      cumulativetodelta: {}
+
+      filter:
+        error_mode: ignore
+        metrics:
+          metric:
+            - 'type == METRIC_DATA_TYPE_SUMMARY'
+
+      # =================================================================
+      # OTTL USE CASE 1 — Enrich: Workload mapping + environment tagging
+      # =================================================================
+      transform/enrich:
+        error_mode: ignore
+        log_statements:
+          - context: resource
+            statements:
+              # Derive service.name from K8s workload if missing
+              - set(resource.attributes["service.name"], resource.attributes["k8s.deployment.name"])
+                  where resource.attributes["service.name"] == nil and IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["service.name"], resource.attributes["k8s.daemonset.name"])
+                  where resource.attributes["service.name"] == nil and IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["service.name"], resource.attributes["k8s.statefulset.name"])
+                  where resource.attributes["service.name"] == nil and IsString(resource.attributes["k8s.statefulset.name"])
+
+              # Dynatrace workload mapping
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "deployment") where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.deployment.name"]) where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "statefulset") where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.statefulset.name"]) where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "daemonset") where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.daemonset.name"]) where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.cluster.id"], resource.attributes["k8s.cluster.uid"]) where IsString(resource.attributes["k8s.cluster.uid"])
+
+              # Set environment from namespace
+              - set(resource.attributes["deployment.environment"], "production")
+                  where IsMatch(resource.attributes["k8s.namespace.name"], "prod.*")
+              - set(resource.attributes["deployment.environment"], "staging")
+                  where resource.attributes["k8s.namespace.name"] == "staging"
+              - set(resource.attributes["deployment.environment"], "development")
+                  where IsMatch(resource.attributes["k8s.namespace.name"], "dev.*")
+
+        metric_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "deployment") where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.deployment.name"]) where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "statefulset") where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.statefulset.name"]) where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "daemonset") where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.daemonset.name"]) where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.cluster.id"], resource.attributes["k8s.cluster.uid"]) where IsString(resource.attributes["k8s.cluster.uid"])
+
+        trace_statements:
+          - context: resource
+            statements:
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "deployment") where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.deployment.name"]) where IsString(resource.attributes["k8s.deployment.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "statefulset") where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.statefulset.name"]) where IsString(resource.attributes["k8s.statefulset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.kind"], "daemonset") where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.workload.name"], resource.attributes["k8s.daemonset.name"]) where IsString(resource.attributes["k8s.daemonset.name"])
+              - set(resource.attributes["dt.kubernetes.cluster.id"], resource.attributes["k8s.cluster.uid"]) where IsString(resource.attributes["k8s.cluster.uid"])
+
+      # =================================================================
+      # OTTL USE CASE 2 — PII Redaction on logs
+      # =================================================================
+      transform/pii:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              # Email redaction
+              - replace_pattern(log.body, "\\b[\\w.-]+@[\\w.-]+\\.\\w+\\b", "[REDACTED_EMAIL]")
+                  where IsMatch(log.body, ".*@.*")
+
+              # Credit card redaction
+              - replace_pattern(log.body, "\\b\\d{4}[- ]?\\d{4}[- ]?\\d{4}[- ]?\\d{4}\\b", "[REDACTED_CC]")
+                  where IsMatch(log.body, ".*\\d{4}[- ]?\\d{4}.*")
+
+              # Hash user IDs (preserves correlation, removes identity)
+              - set(log.attributes["user.id"], SHA256(log.attributes["user.id"]))
+                  where log.attributes["user.id"] != nil
+
+              # Remove sensitive attributes by pattern
+              - delete_matching_keys(log.attributes, "(?i).*authorization.*")
+              - delete_matching_keys(log.attributes, "(?i).*cookie.*")
+              - delete_matching_keys(log.attributes, "(?i).*password.*")
+              - delete_matching_keys(log.attributes, "(?i).*token.*")
+              - delete_matching_keys(log.attributes, "(?i).*secret.*")
+              - delete_matching_keys(log.attributes, "(?i).*api[_-]?key.*")
+
+      # =================================================================
+      # OTTL USE CASE 4 — Filter Noise
+      # =================================================================
+      filter/noise:
+        error_mode: ignore
+        logs:
+          log_record:
+            # Drop debug/trace severity in production
+            - severity_number < SEVERITY_NUMBER_INFO
+                and IsMatch(resource.attributes["deployment.environment"], "prod.*")
+
+            # Drop repetitive startup/shutdown messages
+            - IsMatch(body, "(?i)^(starting|started|stopping|stopped|initialized|ready|listening).*")
+
+            # Drop K8s event noise
+            - IsMatch(body, "(?i).*successfully pulled image.*|.*created container.*|.*started container.*")
+
+    exporters:
+      debug:
+        verbosity: detailed
+        sampling_initial: 5
+
+      otlphttp:
+        endpoint: ${DT_ENDPOINT}/api/v2/otlp
+        headers:
+          Authorization: "Api-Token ${DT_API_TOKEN}"
+
+    service:
+      pipelines:
+
+        logs:
+          receivers: [filelog]
+          processors: [memory_limiter, k8sattributes, resource, transform/enrich, transform/pii, filter/noise, batch]
+          exporters: [otlphttp]
+        metrics:
+          receivers: [prometheus]
+          processors: [memory_limiter, filter, k8sattributes, resource, transform/enrich, cumulativetodelta, batch]
+          exporters: [otlphttp]
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, k8sattributes, resource, transform/enrich, batch]
+          exporters: [otlphttp]
+
+      telemetry:
+        metrics:
+          readers:
+            - pull:
+                exporter:
+                  prometheus:
+                    host: ${MY_POD_IP}
+                    port: 8888
+                    without_units: true
+        traces:
+          processors:
+            - batch:
+                exporter:
+                  otlp:
+                    protocol: grpc
+                    endpoint: http://localhost:4317
